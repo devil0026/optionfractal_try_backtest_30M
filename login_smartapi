@@ -1,0 +1,126 @@
+# @title
+!pip install Smartapi-python
+!pip install logzero pyotp pandas
+!pip install matplotlib
+!pip install numpy scipy
+-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+#importing  libraries
+from SmartApi import SmartConnect #or from SmartApi.smartConnect import SmartConnect
+from pyotp import TOTP
+import urllib.request
+import json
+import pandas as pd
+import datetime as dt
+import yfinance as yf
+import numpy as np
+from scipy import stats
+from scipy import optimize
+import matplotlib.pyplot as plt 
+import pyotp
+from logzero import logger
+
+api_key =''
+username = ''
+pwd = ''
+smartApi = SmartConnect(api_key)
+
+-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+# @title totp authentication
+try:
+    # Directly use the 6-digit TOTP (assumed to be user-provided)
+    totp = input("Enter the TOTP: ").strip()
+
+    if not totp.isdigit() or len(totp) != 6:
+        raise ValueError("TOTP must be a 6-digit number.")
+except Exception as e:
+    print("Invalid TOTP format.")
+    raise e
+
+correlation_id = "abcde"
+
+# Assuming `smartApi`, `username`, and `pwd` are defined earlier
+data = smartApi.generateSession(username, pwd, totp)
+
+# Print the raw response to inspect it
+print("Login response:", data)
+
+---------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+# @title login success or not
+if data['status'] == False:
+    logger.error(f"Login failed: {data}")
+else:
+    logger.info("Login successful.")
+
+    # Correct token extraction
+    authToken = data['data']['jwtToken']
+    refreshToken = data['data']['refreshToken']
+
+    # Feed token
+    feedToken = smartApi.getfeedToken()
+    logger.info(f"Feed Token: {feedToken}")
+
+    #  Profile info
+    res = smartApi.getProfile(refreshToken)
+    smartApi.generateToken(refreshToken)
+
+    # Extract exchanges
+    exchanges = res['data']['exchanges']
+    print("User exchanges:", exchanges)
+
+-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+authToken = data['data']['jwtToken']
+refreshToken = data['data']['refreshToken']
+print(authToken)
+
+-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+# DATA FETCHING
+import pandas as pd
+import datetime
+
+# ------------------------------
+# !!!!!!! Symbol Info
+# ------------------------------
+exchange = ""             # F&O segment
+symboltoken = ""        # replace with your real token
+interval = "THIRTY_MINUTE"     # or "ONE_MINUTE"
+to_date = pd.Timestamp.today()
+from_date = (pd.Timestamp.today() - pd.Timedelta(days=180))
+
+# ------------------------------
+# !!!!!!! Build Parameter Dictionary
+# ------------------------------
+historicDataParams = {
+    "exchange": exchange,
+    "symboltoken": symboltoken,
+    "interval": interval,
+    "fromdate": from_date.strftime("%Y-%m-%d %H:%M"),
+    "todate": to_date.strftime("%Y-%m-%d %H:%M")
+}
+
+# ------------------------------
+# !!!!!!Fetch Historical Data
+# ------------------------------
+response = smartApi.getCandleData(historicDataParams)
+
+# ------------------------------
+# !!!!! Convert to DataFrame and Store
+# ------------------------------
+option_df = pd.DataFrame()  # initialize empty variable
+
+if response and "data" in response and response["data"]:
+    options_df = pd.DataFrame(response["data"], columns=["datetime", "open", "high", "low", "close", "volume"])
+    options_df["datetime"] = pd.to_datetime(options_df["datetime"])
+    options_df = options_df.sort_values("datetime").reset_index(drop=True)
+    print("!!!!!!!!  Option historical data stored successfully!")
+    print(options_df.tail(10))
+else:
+    print(" No data received or invalid token/symbol.")
+
+# ------------------------------
+# 💾 Access Later Anywhere
+# ------------------------------
+# Example usage:
+print(options_df.head())
+options_df.to_csv("option_data.csv", index=False)
+
+
