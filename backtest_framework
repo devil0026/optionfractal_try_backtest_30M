@@ -1,0 +1,252 @@
+# to read csv
+import pandas as pd
+df = pd.read_csv("option_data.csv")
+
+------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+#   created the required dataframe columns for backtesting.
+def fractals(df, n=2):
+    high = df['high'].values
+    low = df['low'].values
+
+    frac_high = [np.nan] * len(df)
+    frac_low = [np.nan] * len(df)
+
+    for i in range(n, len(df) - n):
+        window_high = high[i-n:i+n+1]
+        window_low = low[i-n:i+n+1]
+
+        if high[i] == np.max(window_high):
+            frac_high[i] = high[i]
+
+        if low[i] == np.min(window_low):
+            frac_low[i] = low[i]
+
+    df['FractalHigh'] = frac_high
+    df['FractalLow'] = frac_low
+    return df
+----------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+#run the function
+df_options = fractals(df, n=4)   # try n = 1, 2, 3, 4
+
+-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+
+#!!!!!!!!   backtest framework-----
+import pandas as pd
+import numpy as np
+import matplotlib.pyplot as plt
+from math import sqrt
+
+# ----------------------------
+# CONFIG
+# ----------------------------
+LOT_SIZE = 35               # contracts per trade (set to actual lot like 25 for NIFTY options)
+START_CAPITAL = 35000  # rupees
+SLIPPAGE_PCT = 0.0005      # 0.05% slippage per side (0.0005 -> 0.05%)
+BROKERAGE_FLAT = 100.0      # ₹ per order
+EXCHANGE_CHARGE_PCT = 0.00053  # 0.053% per order
+STT_SELL_PCT = 0.000625        # 0.0625% on sell only
+STAMP_BUY_PCT = 0.00003        # 0.003% on buy only
+GST_PCT = 0.18                 # 18% on (brokerage + exchange)
+SEBI_FEE_PER_CRORE = 10.0      # ₹10 per 1 crore turnover => proportion = 10/1e7
+
+# ----------------------------
+# Helper: cost calculator
+# ----------------------------
+def order_charges(premium_value, side):
+    """
+    premium_value: rupee value of the order (price * lot_size * qty)
+    side: 'buy' or 'sell'
+    returns total charges in rupees for that order
+    """
+    brokerage = BROKERAGE_FLAT
+    exchange = premium_value * EXCHANGE_CHARGE_PCT
+    gst = (brokerage + exchange) * GST_PCT
+    sebi = premium_value * (SEBI_FEE_PER_CRORE / 1e7)  # proportion
+    stt = premium_value * STT_SELL_PCT if side == "sell" else 0.0
+    stamp = premium_value * STAMP_BUY_PCT if side == "buy" else 0.0
+
+    total = brokerage + exchange + gst + sebi + stt + stamp
+    return total
+
+# ----------------------------
+# Backtest function (next-open entry/exit)
+# ----------------------------
+def backtest_fractal_options(df,
+                             lot_size=LOT_SIZE,
+                             start_capital=START_CAPITAL,
+                             slippage_pct=SLIPPAGE_PCT):
+    df = df.reset_index(drop=True).copy()
+    # ensure date parsed
+    if 'date' in df.columns:
+        df['date'] = pd.to_datetime(df['date'])
+    else:
+        df['date'] = pd.to_datetime(df.index)
+
+    cash = start_capital
+    position = 0            # 0 = flat, 1 = long
+    entry_price = np.nan
+    trades = []             # list of dicts
+    equity_timeline = []    # equity per row
+
+    # iterate up to n-1 because we use i+1 open for execution
+    for i in range(len(df) - 1):
+        row = df.iloc[i]
+        next_open = df["open"].iloc[i + 1]
+        next_date = df["date"].iloc[i + 1]
+
+        # update equity timeline (record current cash)
+        equity_timeline.append({"date": df["date"].iloc[i], "equity": cash})
+
+        # ENTRY: if flat and fractallow > 0 on candle i -> buy at next open (with slippage)
+        if position == 0:
+            if (not pd.isna(row.get("FractalLow")) and row["FractalLow"] > 0):
+                exec_price = next_open * (1 + slippage_pct)  # buy at next open + slippage (adverse)
+                qty = 1  # 1 contract (you can multiply by qty if multiple)
+                premium_value = exec_price * lot_size * qty
+                charges = order_charges(premium_value, side="buy")
+
+                # ensure enough cash (if not, skip)
+                if cash >= (premium_value + charges):
+                    cash -= (premium_value + charges)
+                    position = 1
+                    entry_price = exec_price
+                    trades.append({
+                        "entry_idx": i+1,
+                        "entry_date": next_date,
+                        "entry_price": exec_price,
+                        "entry_premium_value": premium_value,
+                        "entry_charges": charges
+                    })
+                else:
+                    # insufficient capital -> skip
+                    pass
+
+        # EXIT: if in long and fractalHigh > 0 on candle i -> exit at next open (with slippage)
+        elif position == 1:
+            if (not pd.isna(row.get("FractalHigh")) and row["FractalHigh"] > 0):
+                exec_price = next_open * (1 - slippage_pct)  # sell at next open - slippage (adverse)
+                qty = 1
+                premium_value = exec_price * lot_size * qty
+                charges = order_charges(premium_value, side="sell")
+
+                # realize pnl
+                entry = trades[-1]
+                entry_premium_value = entry["entry_premium_value"]
+                entry_charges = entry["entry_charges"]
+
+                gross_pnl = (exec_price - entry["entry_price"]) * lot_size * qty  # in rupees
+                net_pnl = gross_pnl - (charges + entry_charges)
+                cash += (premium_value - charges)  # receive sale proceeds minus sell charges
+                # Note: we already reduced cash by entry premium earlier, so net effect is adding pnl.
+
+                # but for clarity compute cash = cash_before + net_pnl
+                # Append trade details
+                entry.update({
+                    "exit_idx": i+1,
+                    "exit_date": next_date,
+                    "exit_price": exec_price,
+                    "exit_premium_value": premium_value,
+                    "exit_charges": charges,
+                    "gross_pnl": gross_pnl,
+                    "net_pnl": net_pnl
+                })
+
+                position = 0
+                entry_price = np.nan
+
+    # append last row equity
+    equity_timeline.append({"date": df["date"].iloc[-1], "equity": cash})
+
+    # produce trade log DataFrame
+    trades_df = pd.DataFrame(trades)
+    # calculate summary stats
+    if trades_df.shape[0] > 0:
+        trades_df["net_pnl_pct"] = trades_df["net_pnl"] / (trades_df["entry_premium_value"]) * 100
+        trades_df["gross_pnl_pct"] = trades_df["gross_pnl"] / trades_df["entry_premium_value"] * 100
+
+    equity_df = pd.DataFrame(equity_timeline).drop_duplicates(subset="date").reset_index(drop=True)
+    equity_df = equity_df.sort_values("date").reset_index(drop=True)
+    equity_series = equity_df["equity"].astype(float).values
+
+    # PERFORMANCE METRICS
+    final_equity = equity_series[-1]
+    total_return = (final_equity / start_capital - 1) * 100
+    # years for CAGR
+    days = (equity_df["date"].iloc[-1] - equity_df["date"].iloc[0]).days
+    years = days / 365.0 if days > 0 else np.nan
+    cagr = ((final_equity / start_capital) ** (1 / years) - 1) * 100 if years and years > 0 else np.nan
+
+    # daily-like returns for Sharpe (use equity changes per row)
+    eq_returns = pd.Series(equity_series).pct_change().dropna()
+    sharpe = (eq_returns.mean() / eq_returns.std() * sqrt(252)) if eq_returns.std() != 0 else np.nan
+
+    # max drawdown
+    cum = pd.Series(equity_series)
+    running_max = cum.cummax()
+    drawdown = (cum - running_max) / running_max
+    max_dd = drawdown.min() * 100  # percent
+
+    # trades metrics
+    num_trades = len(trades_df)
+    win_rate = (trades_df["net_pnl"] > 0).mean() * 100 if num_trades > 0 else np.nan
+    avg_trade = trades_df["net_pnl"].mean() if num_trades > 0 else np.nan
+    best = trades_df["net_pnl"].max() if num_trades > 0 else np.nan
+    worst = trades_df["net_pnl"].min() if num_trades > 0 else np.nan
+
+    metrics = {
+        "Start Capital": start_capital,
+        "Final Equity": final_equity,
+        "Total Return %": total_return,
+        "CAGR %": cagr,
+        "Max Drawdown %": max_dd,
+        "Sharpe (ann)": sharpe,
+        "Num Trades": num_trades,
+        "Win Rate %": win_rate,
+        "Avg Trade (₹)": avg_trade,
+        "Best Trade (₹)": best,
+        "Worst Trade (₹)": worst
+    }
+
+    return {
+        "trades": trades_df,
+        "equity_df": equity_df,
+        "metrics": metrics
+    }
+
+--------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+# using backtest framework
+
+# If your column is 'datetime', rename it to 'date' for consistency
+if "datetime" in df_options.columns:
+    df_options = df_options.rename(columns={"datetime": "date"})
+
+# Run backtest
+result = backtest_fractal_options(
+    df_options,
+    lot_size=LOT_SIZE,
+    start_capital=START_CAPITAL,
+    slippage_pct=SLIPPAGE_PCT
+)
+
+# Extract results
+trades_df = result["trades"]
+equity_df = result["equity_df"]
+metrics = result["metrics"]
+
+# Display metrics
+print(pd.Series(metrics))
+
+# Display first few trades
+display(trades_df.head(20))
+
+# Plot equity curve
+plt.figure(figsize=(12,5))
+plt.plot(equity_df['date'], equity_df['equity'], marker='o')
+plt.title("Equity Curve")
+plt.xlabel("Date")
+plt.ylabel("Equity (₹)")
+plt.grid(True)
+plt.show()
+
+
+
