@@ -1,3 +1,4 @@
+**** i originally thought that's it i made a profitable strategy but when i tested  more logically i found whole logic was wrong and results are fake****
 THIS BACKEST IS DONE ON BANKNIFTY30DEC2559300CE, TOKEN NUMBER-51439  WHICH IS OF 30DECEMBER MONTHLY EXPIRY CONTRACT.
 BACKTEST PERIOD IS IN PNG FILE WHICH ALSO HAS OTHER METRICSOF OUTPUT.
 DATA TIMEFRAME IS 30 MINUTES AND FRACTAL VALUE USED IS OF 4.
